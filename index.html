@@ -7,6 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Space+Mono:wght@700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/canvas-confetti/1.9.2/confetti.browser.min.js"></script>
 <style>
   :root{
     --ink:#12141C;
@@ -167,6 +168,67 @@
     width:100%;background:var(--ink);border:1.5px solid rgba(255,255,255,0.12);color:var(--paper);
     padding:14px 16px;border-radius:12px;font-family:'Inter',sans-serif;font-size:15px;
   }
+
+  /* ---- new: round-type + flourish styles ---- */
+  .tf-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:18px;}
+  @media(max-width:520px){.tf-grid{grid-template-columns:1fr;}}
+  .tf-opt{
+    display:flex;align-items:center;justify-content:center;gap:10px;
+    border-radius:16px;padding:28px;cursor:pointer;border:none;text-align:center;
+    font-family:'Space Grotesk',sans-serif;font-size:20px;font-weight:700;color:var(--ink);
+    transition:transform .1s ease, filter .12s ease; width:100%;
+  }
+  .tf-opt:hover{filter:brightness(1.06);}
+  .tf-opt:active{transform:scale(0.98);}
+  .tf-opt:disabled{opacity:.55;cursor:not-allowed;}
+  .tf-opt.true-opt{background:var(--cyan);}
+  .tf-opt.false-opt{background:var(--coral);color:var(--paper);}
+  .tf-opt.correct{outline:3px solid var(--cyan);}
+  .tf-opt.wrong{outline:3px solid var(--coral);opacity:0.5;}
+
+  .pic-frame{
+    width:100%;max-height:320px;overflow:hidden;border-radius:16px;margin-top:16px;
+    background:var(--ink-3);display:flex;align-items:center;justify-content:center;
+  }
+  .pic-frame img{width:100%;max-height:320px;object-fit:cover;transition:filter .3s linear;}
+
+  .overload-badge{
+    display:inline-flex;align-items:center;gap:6px;background:rgba(255,92,92,0.15);color:var(--coral);
+    font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;
+    padding:5px 12px;border-radius:999px;margin-bottom:8px;
+  }
+  .streak-flame{color:var(--amber);font-weight:700;font-size:13px;margin-top:6px;}
+
+  .powerup-row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;}
+  .btn-power{
+    background:var(--ink-3);color:var(--paper);border:1.5px solid rgba(255,255,255,0.14);
+    font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:13px;
+    padding:10px 16px;border-radius:999px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;
+  }
+  .btn-power:hover{border-color:var(--cyan);}
+  .btn-power:disabled{opacity:0.35;cursor:not-allowed;}
+  .btn-power.steal{border-color:rgba(255,92,92,0.4);}
+  .btn-power.steal:hover{border-color:var(--coral);}
+
+  .roast{
+    margin-top:14px;background:rgba(255,176,32,0.1);border:1px solid rgba(255,176,32,0.25);
+    color:var(--amber);padding:12px 16px;border-radius:12px;font-size:13px;font-weight:600;
+  }
+
+  .podium{display:flex;align-items:flex-end;justify-content:center;gap:14px;margin:30px 0 10px;}
+  .podium-col{
+    width:110px;border-radius:16px 16px 0 0;display:flex;flex-direction:column;align-items:center;
+    justify-content:flex-end;padding:14px 8px;text-align:center;
+    animation:podium-rise .6s cubic-bezier(.2,.8,.3,1.2) both;
+  }
+  @keyframes podium-rise{from{transform:translateY(40px);opacity:0;}to{transform:translateY(0);opacity:1;}}
+  .podium-col .medal{font-size:26px;margin-bottom:6px;}
+  .podium-col .pname{font-weight:700;font-size:13px;margin-bottom:2px;word-break:break-word;}
+  .podium-col .pscore{font-family:'Space Mono',monospace;font-size:12px;color:var(--ink);opacity:.75;}
+  .podium-col.gold{background:var(--amber);height:170px;order:2;}
+  .podium-col.silver{background:#C9CEDB;height:130px;order:1;}
+  .podium-col.bronze{background:#E0A672;height:105px;order:3;}
+  .podium-col.gold *{color:var(--ink);}
 </style>
 </head>
 <body>
@@ -190,11 +252,48 @@ const state = {
   teamId: null,
   teamName: null,
   answeredIndex: -1,   // last question index this team has locked in an answer for
-  newQ: { text:'', opts:['','','',''], correct:0 }, // draft question form
+  newQ: { type:'mcq', text:'', opts:['','','',''], correct:0, tfAnswer:true, imageUrl:'', doublePoints:false }, // draft question form
   pollTimer: null,
   tickTimer: null,
+  lastBeepSecond: null, // guards against re-beeping on the same second during a tick
+  celebratedIndex: -1,  // guards against re-firing confetti for the same question
   error: ''
 };
+
+const ROASTS = [
+  "Signal's weaker than a LoRaWAN packet in a thunderstorm ⛈️📡",
+  "Did your Wi-Fi drop, or was that just your brain? 🐢",
+  "Buffering... buffering... still buffering. 😴",
+  "That response time needs its own firmware update. 🔧",
+  "Latency levels: dial-up modem. 📠",
+  "Somewhere, a sensor is reporting faster than that. 🐌"
+];
+
+// ---------- sound effects (generated in-browser, no external audio files) ----------
+let _actx = null;
+function beep(freq, durMs, type){
+  try{
+    if(!_actx) _actx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = _actx.createOscillator();
+    const gain = _actx.createGain();
+    osc.type = type || 'square';
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.06, _actx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, _actx.currentTime + durMs/1000);
+    osc.connect(gain); gain.connect(_actx.destination);
+    osc.start(); osc.stop(_actx.currentTime + durMs/1000);
+  }catch(e){ /* audio not available — fail silently */ }
+}
+function playConnectSound(){ beep(880,90,'square'); setTimeout(()=>beep(1320,120,'square'),90); }
+function playLowBatterySound(){ beep(220,80,'sine'); }
+function playFreezeSound(){ beep(1600,60,'sine'); setTimeout(()=>beep(1200,60,'sine'),60); setTimeout(()=>beep(800,90,'sine'),120); }
+function playStealSound(){ beep(180,50,'sawtooth'); setTimeout(()=>beep(140,140,'sawtooth'),50); }
+
+function fireConfetti(){
+  if(window.confetti){
+    window.confetti({ particleCount:80, spread:70, origin:{y:0.6}, colors:['#3FE0C5','#FFB020','#8B7CF6'] });
+  }
+}
 
 // ---------- storage helpers ----------
 async function loadSession(code) {
@@ -249,14 +348,35 @@ function blankSession(){
     currentIndex: -1,
     phase: 'setup',      // setup | lobby | question | reveal | finished
     questionStartedAt: null,
-    answers: {}           // qIndex -> { teamId: {selected,timeMs,correct,points} }
+    answers: {},          // qIndex -> { teamId: {selected,timeMs,correct,points} }
+    streaks: {},           // teamId -> current consecutive-correct streak
+    powerups: {},          // teamId -> {freeze, steal} charges remaining
+    frozenTargets: {},      // qIndex -> [teamId, ...] teams jammed for that question
+    freezeUsedBy: {},        // qIndex -> [teamId, ...] teams who have already spent a freeze this question
+    stolenLog: {}           // qIndex -> [teamId, ...] teams who already used a steal that round
   };
 }
 
-function computePoints(timeMs, correct){
+// Base points from speed alone (before streak/overload/freeze modifiers).
+function basePoints(timeMs, correct){
   if(!correct) return 0;
   const sec = Math.min(timeMs/1000, QUESTION_SECONDS);
   return Math.max(100, Math.round(1000 - (900 * sec/QUESTION_SECONDS)));
+}
+
+// Full scoring pipeline: speed -> streak multiplier -> overload penalty -> freeze cap.
+function computePoints(opts){
+  const { timeMs, correct, streakBefore, doublePoints, frozen } = opts;
+  const effectiveTimeMs = frozen ? QUESTION_SECONDS*1000 : timeMs; // jammed signal = worst-case timing
+  let pts = basePoints(effectiveTimeMs, correct);
+
+  if(correct){
+    if(streakBefore >= 2) pts = Math.round(pts * 1.5); // 3rd correct-in-a-row and beyond
+    if(doublePoints) pts = pts * 2;                     // Overload Round: correct pays double
+  } else if(doublePoints){
+    pts = -500;                                          // Overload Round: wrong costs points
+  }
+  return pts;
 }
 
 // ---------- polling ----------
@@ -399,9 +519,33 @@ function hostSetupScreen(){
 
   <div class="card">
     <div class="field">
+      <label>Round type</label>
+      <select id="qtype">
+        <option value="mcq" ${q.type==='mcq'?'selected':''}>Multiple Choice (also use for Bluff / Emoji Riddle / Odd-One-Out content)</option>
+        <option value="truefalse" ${q.type==='truefalse'?'selected':''}>True or False Blitz</option>
+        <option value="picture" ${q.type==='picture'?'selected':''}>Picture Reveal</option>
+      </select>
+    </div>
+
+    <div class="field">
       <label>Question</label>
       <input type="text" id="qtext" placeholder="e.g. What is the capital of Japan?" value="${escapeHtml(q.text)}">
     </div>
+
+    ${q.type==='picture' ? `
+    <div class="field">
+      <label>Image URL</label>
+      <input type="text" id="imageUrl" placeholder="https://..." value="${escapeHtml(q.imageUrl)}">
+    </div>` : ''}
+
+    ${q.type==='truefalse' ? `
+    <div class="field">
+      <label>Correct answer</label>
+      <select id="tfSelect">
+        <option value="true" ${q.tfAnswer?'selected':''}>True</option>
+        <option value="false" ${!q.tfAnswer?'selected':''}>False</option>
+      </select>
+    </div>` : `
     <div class="row">
       ${[0,1,2,3].map(i=>`
         <div class="field" style="flex:1;min-width:200px;">
@@ -415,7 +559,13 @@ function hostSetupScreen(){
       <select id="correctSelect">
         ${[0,1,2,3].map(i=>`<option value="${i}" ${i===q.correct?'selected':''}>Option ${String.fromCharCode(65+i)}</option>`).join('')}
       </select>
+    </div>`}
+
+    <div class="field" style="display:flex;align-items:center;gap:10px;">
+      <input type="checkbox" id="doublePoints" style="width:auto;" ${q.doublePoints?'checked':''}>
+      <label style="margin:0;">⚡ Overload Round — wrong answers cost 500 points, correct answers pay double</label>
     </div>
+
     <button class="btn" data-action="add-question">+ Add Question</button>
   </div>
 
@@ -425,8 +575,8 @@ function hostSetupScreen(){
     ${s.questions.map((qq,idx)=>`
       <div class="qlist-item">
         <div>
-          <p>${idx+1}. ${escapeHtml(qq.text)}</p>
-          <div class="opts-mini">Correct: ${String.fromCharCode(65+qq.correct)} — ${escapeHtml(qq.options[qq.correct])}</div>
+          <p>${idx+1}. ${qq.type==='truefalse'?'🔀':qq.type==='picture'?'🖼️':'❓'} ${escapeHtml(qq.text)} ${qq.doublePoints?'<span class="overload-badge" style="margin-left:6px;">⚡ Overload</span>':''}</p>
+          <div class="opts-mini">${qq.type==='truefalse' ? 'Correct: ' + (qq.tfAnswer?'True':'False') : 'Correct: ' + String.fromCharCode(65+qq.correct) + ' — ' + escapeHtml(qq.options[qq.correct])}</div>
         </div>
         <button class="btn-ghost btn" style="padding:8px 14px;font-size:12px;" data-action="del-question" data-idx="${idx}">Remove</button>
       </div>
@@ -464,6 +614,32 @@ function hostLobbyScreen(){
   `;
 }
 
+// ---------- shared: render a question body for any round type (spectator/no interaction) ----------
+function questionBodyStatic(q, rem){
+  if(q.type === 'truefalse'){
+    return `<div class="tf-grid">
+      <div class="tf-opt true-opt" style="cursor:default;">✓ True</div>
+      <div class="tf-opt false-opt" style="cursor:default;">✗ False</div>
+    </div>`;
+  }
+  if(q.type === 'picture'){
+    const blur = Math.max(0, Math.min(20, Math.round(rem/QUESTION_SECONDS*20)));
+    return `<div class="pic-frame"><img src="${escapeHtml(q.imageUrl)}" style="filter:blur(${blur}px);" alt=""></div>
+    <div class="opt-grid">
+      ${q.options.map((opt,i)=>`
+        <div class="opt opt-${i}" style="cursor:default;">
+          <span class="badge">${String.fromCharCode(65+i)}</span><span>${escapeHtml(opt)}</span>
+        </div>`).join('')}
+    </div>`;
+  }
+  return `<div class="opt-grid">
+    ${q.options.map((opt,i)=>`
+      <div class="opt opt-${i}" style="cursor:default;">
+        <span class="badge">${String.fromCharCode(65+i)}</span><span>${escapeHtml(opt)}</span>
+      </div>`).join('')}
+  </div>`;
+}
+
 // ---------- HOST: question ----------
 function hostQuestionScreen(){
   const s = state.session;
@@ -481,24 +657,40 @@ function hostQuestionScreen(){
   return `
   <div class="qbanner">
     <div>
-      <div class="qnum">Question ${idx+1} of ${s.questions.length}</div>
+      <div class="qnum">Question ${idx+1} of ${s.questions.length}${q.type==='truefalse'?' · True or False Blitz':q.type==='picture'?' · Picture Reveal':''}</div>
+      ${q.doublePoints ? `<div class="overload-badge">⚡ Overload Round — double or nothing</div>` : ''}
       <div class="qtext">${escapeHtml(q.text)}</div>
     </div>
     ${clockRing(rem, QUESTION_SECONDS, 96)}
   </div>
-  <div class="opt-grid">
-    ${q.options.map((opt,i)=>`
-      <div class="opt opt-${i}" style="cursor:default;">
-        <span class="badge">${String.fromCharCode(65+i)}</span><span>${escapeHtml(opt)}</span>
-      </div>
-    `).join('')}
-  </div>
+  ${questionBodyStatic(q, rem)}
   <div class="divider"></div>
   <div class="row" style="justify-content:space-between;align-items:center;">
     <p class="footnote" style="margin:0;">${answeredCount} / ${totalTeams} teams have answered</p>
     <button class="btn" data-action="reveal-now">${rem<=0? 'Show Results →' : 'End Early & Reveal →'}</button>
   </div>
   `;
+}
+
+// ---------- shared: render the "correct answer" reference block for reveal screens ----------
+function revealAnswerBlock(q){
+  if(q.type === 'truefalse'){
+    return `<div class="tf-grid">
+      <div class="tf-opt true-opt ${q.tfAnswer?'correct':''}" style="cursor:default;">✓ True${q.tfAnswer?' ✓':''}</div>
+      <div class="tf-opt false-opt ${!q.tfAnswer?'correct':''}" style="cursor:default;">✗ False${!q.tfAnswer?' ✓':''}</div>
+    </div>`;
+  }
+  const imgBlock = q.type === 'picture' ? `<div class="pic-frame"><img src="${escapeHtml(q.imageUrl)}" alt=""></div>` : '';
+  return imgBlock + `<div class="opt-grid">
+    ${q.options.map((opt,i)=>`
+      <div class="opt opt-${i} ${i===q.correct?'correct':''}" style="cursor:default;">
+        <span class="badge">${String.fromCharCode(65+i)}</span><span>${escapeHtml(opt)}${i===q.correct?' ✓':''}</span>
+      </div>`).join('')}
+  </div>`;
+}
+function formatAnswer(q, selected){
+  if(q.type === 'truefalse') return selected ? 'True' : 'False';
+  return String.fromCharCode(65+selected);
 }
 
 // ---------- HOST: reveal ----------
@@ -512,31 +704,30 @@ function hostRevealScreen(){
     ...answersForQ[tid]
   })).sort((a,b)=> b.points - a.points);
   const isLast = idx >= s.questions.length -1;
+  const slowest = rows.length ? rows[rows.length-1] : null;
+  const roastLine = ROASTS[idx % ROASTS.length];
 
   return `
   <div class="qbanner">
     <div>
       <div class="qnum">Question ${idx+1} of ${s.questions.length} — Results</div>
+      ${q.doublePoints ? `<div class="overload-badge">⚡ Overload Round</div>` : ''}
       <div class="qtext">${escapeHtml(q.text)}</div>
     </div>
   </div>
-  <div class="opt-grid">
-    ${q.options.map((opt,i)=>`
-      <div class="opt opt-${i} ${i===q.correct?'correct':''}" style="cursor:default;">
-        <span class="badge">${String.fromCharCode(65+i)}</span><span>${escapeHtml(opt)}${i===q.correct?' ✓':''}</span>
-      </div>
-    `).join('')}
-  </div>
+  ${revealAnswerBlock(q)}
   <div class="divider"></div>
   <h3 style="margin-bottom:10px;">This round</h3>
   ${rows.length ? `<table><thead><tr><th>Team</th><th>Answer</th><th>Time</th><th>Points</th></tr></thead><tbody>
     ${rows.map(r=>`<tr>
-      <td>${escapeHtml(r.name)}</td>
-      <td>${String.fromCharCode(65+r.selected)} ${r.correct?'✓':'✗'}</td>
+      <td>${escapeHtml(r.name)}${r.frozen?' ❄️':''}${r.streakBefore>=2 && r.correct?' 🔥':''}</td>
+      <td>${formatAnswer(q,r.selected)} ${r.correct?'✓':'✗'}</td>
       <td class="mono">${(r.timeMs/1000).toFixed(1)}s</td>
-      <td class="pts ${r.points===0?'zero':''}">+${r.points}</td>
+      <td class="pts ${r.points===0?'zero':''}">${r.points>=0?'+':''}${r.points}</td>
     </tr>`).join('')}
-  </tbody></table>` : `<div class="empty">No team answered in time.</div>`}
+  </tbody></table>
+  ${slowest && rows.length>1 ? `<div class="roast">${escapeHtml(slowest.name)}: ${roastLine}</div>` : ''}
+  ` : `<div class="empty">No team answered in time.</div>`}
   <div class="divider"></div>
   <h3 style="margin-bottom:10px;">Leaderboard</h3>
   ${leaderboardHTML(s)}
@@ -547,11 +738,24 @@ function hostRevealScreen(){
 
 function hostFinishedScreen(){
   const s = state.session;
+  const ids = Object.keys(s.teams);
+  const ranked = ids.map(id=>({id, name:s.teams[id], score:s.scores[id]||0})).sort((a,b)=>b.score-a.score);
+  const top3 = ranked.slice(0,3);
+  const podiumClasses = ['gold','silver','bronze'];
+  const medals = ['🥇','🥈','🥉'];
   return `
   <div class="status-banner">
     <div class="eyebrow">Quiz complete</div>
     <h2>Final leaderboard</h2>
   </div>
+  ${top3.length ? `<div class="podium">
+    ${top3.map((r,i)=>`
+      <div class="podium-col ${podiumClasses[i]}" style="animation-delay:${i*0.12}s;">
+        <div class="medal">${medals[i]}</div>
+        <div class="pname">${escapeHtml(r.name)}</div>
+        <div class="pscore">${r.score} pts</div>
+      </div>`).join('')}
+  </div>` : ''}
   <div class="card">${leaderboardHTML(s)}</div>
   <div class="center" style="margin-top:24px;">
     <button class="btn-ghost btn" data-action="reset">Start a New Session</button>
@@ -609,35 +813,74 @@ function teamQuestionScreen(){
   const q = s.questions[idx];
   const rem = remainingSeconds();
   const timeUp = rem <= 0;
+  const myPowerups = (s.powerups && s.powerups[state.teamId]) || {freeze:0, steal:0};
+  const alreadyFroze = myFreezeUsedThisQuestion(s, idx);
+  const rivalTeams = Object.keys(s.teams).filter(id=>id!==state.teamId);
+  const iAmFrozen = ((s.frozenTargets && s.frozenTargets[idx]) || []).includes(state.teamId);
+
+  let body;
+  if(q.type === 'truefalse'){
+    body = `<div class="tf-grid">
+      <button class="tf-opt true-opt" data-action="submit-answer" data-idx="true" ${timeUp?'disabled':''}>✓ True</button>
+      <button class="tf-opt false-opt" data-action="submit-answer" data-idx="false" ${timeUp?'disabled':''}>✗ False</button>
+    </div>`;
+  } else if(q.type === 'picture'){
+    const blur = Math.max(0, Math.min(20, Math.round(rem/QUESTION_SECONDS*20)));
+    body = `<div class="pic-frame"><img src="${escapeHtml(q.imageUrl)}" style="filter:blur(${blur}px);" alt=""></div>
+    <div class="opt-grid">
+      ${q.options.map((opt,i)=>`
+        <button class="opt opt-${i}" data-action="submit-answer" data-idx="${i}" ${timeUp?'disabled':''}>
+          <span class="badge">${String.fromCharCode(65+i)}</span><span>${escapeHtml(opt)}</span>
+        </button>`).join('')}
+    </div>`;
+  } else {
+    body = `<div class="opt-grid">
+      ${q.options.map((opt,i)=>`
+        <button class="opt opt-${i}" data-action="submit-answer" data-idx="${i}" ${timeUp?'disabled':''}>
+          <span class="badge">${String.fromCharCode(65+i)}</span><span>${escapeHtml(opt)}</span>
+        </button>`).join('')}
+    </div>`;
+  }
+
   return `
   <div class="qbanner">
     <div>
-      <div class="qnum">Question ${idx+1} of ${s.questions.length}</div>
+      <div class="qnum">Question ${idx+1} of ${s.questions.length}${q.type==='truefalse'?' · True or False Blitz':q.type==='picture'?' · Picture Reveal':''}</div>
+      ${q.doublePoints ? `<div class="overload-badge">⚡ Overload Round — double or nothing</div>` : ''}
       <div class="qtext">${escapeHtml(q.text)}</div>
     </div>
     ${clockRing(rem, QUESTION_SECONDS, 88)}
   </div>
-  <div class="opt-grid">
-    ${q.options.map((opt,i)=>`
-      <button class="opt opt-${i}" data-action="submit-answer" data-idx="${i}" ${timeUp?'disabled':''}>
-        <span class="badge">${String.fromCharCode(65+i)}</span><span>${escapeHtml(opt)}</span>
-      </button>
-    `).join('')}
+  ${iAmFrozen ? `<div class="roast" style="background:rgba(63,224,197,0.1);border-color:rgba(63,224,197,0.3);color:var(--cyan);">❄️ You've been jammed this round — your timing will be scored at worst-case, so just try to answer correctly!</div>` : ''}
+  ${body}
+  ${(!timeUp && myPowerups.freeze > 0 && rivalTeams.length > 0 && !alreadyFroze) ? `
+  <div class="powerup-row">
+    ${rivalTeams.map(tid=>`<button class="btn-power" data-action="use-freeze" data-target="${tid}">❄️ Jam ${escapeHtml(s.teams[tid])}'s signal</button>`).join('')}
   </div>
+  <p class="footnote" style="margin-top:6px;">You have ${myPowerups.freeze} freeze charge${myPowerups.freeze===1?'':'s'} left.</p>
+  ` : ''}
+  ${alreadyFroze ? `<p class="footnote" style="margin-top:10px;">❄️ Freeze used this round.</p>` : ''}
   ${timeUp ? `<p class="footnote center" style="text-align:center;margin-top:14px;">Time's up — waiting for the host to reveal results.</p>`:''}
   `;
+}
+
+// has THIS team already spent a freeze charge on the current question index?
+function myFreezeUsedThisQuestion(s, idx){
+  return !!((s.freezeUsedBy && s.freezeUsedBy[idx] && s.freezeUsedBy[idx].includes(state.teamId)));
 }
 
 function teamAnsweredScreen(){
   const s = state.session;
   const idx = s.currentIndex;
+  const q = s.questions[idx];
   const mine = (s.answers[idx]||{})[state.teamId];
   const rem = remainingSeconds();
   return `
   <div class="status-banner">
     ${clockRing(rem, QUESTION_SECONDS, 88)}
     <h2 style="margin-top:18px;">Answer locked in</h2>
-    <p>You chose <strong>${mine? String.fromCharCode(65+mine.selected):'—'}</strong> in ${mine?(mine.timeMs/1000).toFixed(1):'—'}s. Waiting on other teams…</p>
+    <p>You chose <strong>${mine? formatAnswer(q, mine.selected):'—'}</strong> in ${mine?(mine.timeMs/1000).toFixed(1):'—'}s. Waiting on other teams…</p>
+    ${mine && mine.frozen ? `<p class="footnote" style="color:var(--cyan);">❄️ Your signal was jammed this round.</p>` : ''}
   </div>
   `;
 }
@@ -648,6 +891,31 @@ function teamRevealScreen(){
   const q = s.questions[idx];
   const mine = (s.answers[idx]||{})[state.teamId];
   const isLast = idx >= s.questions.length -1;
+
+  const ids = Object.keys(s.teams);
+  const ranked = ids.map(id=>({id, score:s.scores[id]||0})).sort((a,b)=>b.score-a.score);
+  const myRank = ranked.findIndex(r=>r.id===state.teamId);
+  const isLastPlace = ranked.length > 1 && myRank === ranked.length-1;
+  const myPowerups = (s.powerups && s.powerups[state.teamId]) || {freeze:0, steal:0};
+  const alreadyStolen = ((s.stolenLog && s.stolenLog[idx]) || []).includes(state.teamId);
+  const canSteal = mine && mine.correct && isLastPlace && myPowerups.steal > 0 && !alreadyStolen;
+
+  let renderedOptions;
+  if(q.type === 'truefalse'){
+    renderedOptions = `<div class="tf-grid">
+      <div class="tf-opt true-opt ${q.tfAnswer?'correct':(mine && mine.selected===true && !mine.correct?'wrong':'')}" style="cursor:default;">✓ True${q.tfAnswer?' ✓':''}</div>
+      <div class="tf-opt false-opt ${!q.tfAnswer?'correct':(mine && mine.selected===false && !mine.correct?'wrong':'')}" style="cursor:default;">✗ False${!q.tfAnswer?' ✓':''}</div>
+    </div>`;
+  } else {
+    const imgBlock = q.type === 'picture' ? `<div class="pic-frame"><img src="${escapeHtml(q.imageUrl)}" alt=""></div>` : '';
+    renderedOptions = imgBlock + `<div class="opt-grid">
+      ${q.options.map((opt,i)=>`
+        <div class="opt opt-${i} ${i===q.correct?'correct':(mine && mine.selected===i && i!==q.correct?'wrong':'')}" style="cursor:default;">
+          <span class="badge">${String.fromCharCode(65+i)}</span><span>${escapeHtml(opt)}${i===q.correct?' ✓':''}</span>
+        </div>`).join('')}
+    </div>`;
+  }
+
   return `
   <div class="qbanner">
     <div>
@@ -655,20 +923,19 @@ function teamRevealScreen(){
       <div class="qtext">${escapeHtml(q.text)}</div>
     </div>
   </div>
-  <div class="opt-grid">
-    ${q.options.map((opt,i)=>`
-      <div class="opt opt-${i} ${i===q.correct?'correct':(mine && mine.selected===i && i!==q.correct?'wrong':'')}" style="cursor:default;">
-        <span class="badge">${String.fromCharCode(65+i)}</span><span>${escapeHtml(opt)}${i===q.correct?' ✓':''}</span>
-      </div>
-    `).join('')}
-  </div>
+  ${renderedOptions}
   <div class="divider"></div>
   <div class="card center">
     ${mine
-      ? `<h2 style="color:${mine.correct?'var(--cyan)':'var(--coral)'};">${mine.correct? '+'+mine.points+' points':'No points'}</h2>
-         <p class="footnote">${mine.correct? 'Nice — answered correctly in '+(mine.timeMs/1000).toFixed(1)+'s.' : 'Not quite this round.'}</p>`
+      ? `<h2 style="color:${mine.points>0?'var(--cyan)':(mine.points<0?'var(--coral)':'var(--slate)')};">${mine.points!==0? (mine.points>0?'+':'')+mine.points+' points':'No points'}</h2>
+         <p class="footnote">${mine.correct? 'Nice — answered correctly in '+(mine.timeMs/1000).toFixed(1)+'s.' : (mine.points<0 ? 'Overload Round — wrong answers cost points this time.' : 'Not quite this round.')}</p>
+         ${mine.frozen ? `<p class="footnote" style="color:var(--cyan);">❄️ Your signal was jammed this round — timing was capped.</p>` : ''}
+         ${mine.correct && mine.streakBefore>=2 ? `<div class="streak-flame">🔥 Signal Streak x1.5 applied!</div>` : ''}`
       : `<h2 style="color:var(--slate);">No answer submitted</h2>`}
   </div>
+  ${canSteal ? `<div class="center" style="margin-top:14px;">
+    <button class="btn-power steal" data-action="use-steal">🏴‍☠️ Data Breach — steal 150 pts from the leader</button>
+  </div>` : ''}
   <div class="divider"></div>
   <h3 style="margin-bottom:10px;">Leaderboard</h3>
   <div class="card">${leaderboardHTML(s)}</div>
@@ -695,7 +962,7 @@ function escapeHtml(str){
   return String(str||'').replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 }
 
-// ---------- render side-effects (QR code, timers) ----------
+// ---------- render side-effects (QR code, timers, sound & confetti flourishes) ----------
 function afterRender(){
   if(state.screen === 'host-lobby'){
     const holder = document.getElementById('qrHolder');
@@ -707,22 +974,54 @@ function afterRender(){
   }
   const runningTimer = state.screen === 'host-question' || state.screen === 'team-question' || state.screen === 'team-answered';
   if(runningTimer) startTicker(); else stopTicker();
+
+  // Low-battery beep in the final 5 seconds of a live question (host & team screens).
+  if(state.screen === 'host-question' || state.screen === 'team-question'){
+    const rem = remainingSeconds();
+    if(rem > 0 && rem <= 5 && state.lastBeepSecond !== rem){
+      state.lastBeepSecond = rem;
+      playLowBatterySound();
+    }
+    if(rem > 5) state.lastBeepSecond = null;
+  }
+
+  // Confetti burst the first time a team sees they answered correctly this round.
+  if(state.screen === 'team-reveal' && state.session){
+    const idx = state.session.currentIndex;
+    const mine = (state.session.answers[idx]||{})[state.teamId];
+    if(mine && mine.correct && state.celebratedIndex !== idx){
+      state.celebratedIndex = idx;
+      fireConfetti();
+    }
+  }
 }
 
 // ---------- actions ----------
 async function handleAddQuestion(){
+  const type = document.getElementById('qtype').value;
   const text = document.getElementById('qtext').value.trim();
-  const opts = [0,1,2,3].map(i=>document.getElementById('opt'+i).value.trim());
-  const correct = parseInt(document.getElementById('correctSelect').value, 10);
-  if(!text || opts.some(o=>!o)){
-    state.error = 'Fill in the question and all four options.';
-    render(); return;
+  const doublePoints = document.getElementById('doublePoints').checked;
+  if(!text){ state.error = 'Fill in the question text.'; render(); return; }
+
+  let newQuestion;
+  if(type === 'truefalse'){
+    const tfAnswer = document.getElementById('tfSelect').value === 'true';
+    newQuestion = { type, text, tfAnswer, doublePoints };
+  } else {
+    const opts = [0,1,2,3].map(i=>document.getElementById('opt'+i).value.trim());
+    const correct = parseInt(document.getElementById('correctSelect').value, 10);
+    if(opts.some(o=>!o)){ state.error = 'Fill in all four options.'; render(); return; }
+    const imageUrl = type === 'picture' ? document.getElementById('imageUrl').value.trim() : '';
+    if(type === 'picture' && !imageUrl){ state.error = 'Add an image URL for a Picture Reveal round.'; render(); return; }
+    newQuestion = { type, text, options: opts, correct, doublePoints };
+    if(type === 'picture') newQuestion.imageUrl = imageUrl;
   }
+
   state.error = '';
   const s = state.session;
-  s.questions.push({ text, options: opts, correct });
+  s.questions.push(newQuestion);
   await saveSession(state.code, s);
-  state.newQ = { text:'', opts:['','','',''], correct:0 };
+  state.newQ = { type:'mcq', text:'', opts:['','','',''], correct:0, tfAnswer:true, imageUrl:'', doublePoints:false };
   render();
 }
 
@@ -792,6 +1091,8 @@ async function handleJoinSession(){
   const teamId = randId();
   s.teams[teamId] = name;
   s.scores[teamId] = 0;
+  s.streaks[teamId] = 0;
+  s.powerups[teamId] = { freeze: 1, steal: 1 };
   await saveSession(code, s);
   state.code = code;
   state.session = s;
@@ -803,21 +1104,91 @@ async function handleJoinSession(){
   render();
 }
 
-async function handleSubmitAnswer(idxSelected){
+async function handleSubmitAnswer(rawSelected){
   const s = await loadSession(state.code) || state.session;
   const qIdx = s.currentIndex;
   if(s.answers[qIdx] && s.answers[qIdx][state.teamId]) return; // already answered
   const timeMs = Date.now() - s.questionStartedAt;
   const q = s.questions[qIdx];
-  const correct = idxSelected === q.correct;
-  const points = computePoints(timeMs, correct);
+
+  let selected, correct;
+  if(q.type === 'truefalse'){
+    selected = rawSelected === 'true';
+    correct = selected === q.tfAnswer;
+  } else {
+    selected = parseInt(rawSelected, 10);
+    correct = selected === q.correct;
+  }
+
+  const streakBefore = (s.streaks && s.streaks[state.teamId]) || 0;
+  const frozen = ((s.frozenTargets && s.frozenTargets[qIdx]) || []).includes(state.teamId);
+  const points = computePoints({ timeMs, correct, streakBefore, doublePoints: !!q.doublePoints, frozen });
+
   if(!s.answers[qIdx]) s.answers[qIdx] = {};
-  s.answers[qIdx][state.teamId] = { selected: idxSelected, timeMs, correct, points };
+  s.answers[qIdx][state.teamId] = { selected, timeMs, correct, points, streakBefore, frozen };
   s.scores[state.teamId] = (s.scores[state.teamId]||0) + points;
+  s.streaks = s.streaks || {};
+  s.streaks[state.teamId] = correct ? streakBefore + 1 : 0;
+
   await saveSession(state.code, s);
   state.session = s;
   state.answeredIndex = qIdx;
   state.screen = 'team-answered';
+  if(timeMs < 3000 && correct) playConnectSound();
+  render();
+}
+
+// ❄️ Jam a rival's signal for the current question — costs the caster one freeze charge.
+async function handleUseFreeze(targetTeamId){
+  const s = await loadSession(state.code) || state.session;
+  const qIdx = s.currentIndex;
+  s.powerups = s.powerups || {};
+  const mine = s.powerups[state.teamId] || { freeze:1, steal:1 };
+  if(mine.freeze <= 0) return;
+  s.freezeUsedBy = s.freezeUsedBy || {};
+  if((s.freezeUsedBy[qIdx]||[]).includes(state.teamId)) return; // one freeze per question
+
+  mine.freeze -= 1;
+  s.powerups[state.teamId] = mine;
+  s.frozenTargets[qIdx] = s.frozenTargets[qIdx] || [];
+  s.frozenTargets[qIdx].push(targetTeamId);
+  s.freezeUsedBy[qIdx] = s.freezeUsedBy[qIdx] || [];
+  s.freezeUsedBy[qIdx].push(state.teamId);
+
+  await saveSession(state.code, s);
+  state.session = s;
+  playFreezeSound();
+  render();
+}
+
+// 🏴‍☠️ Steal Round — the last-place team can steal points from the current leader
+// after a round they answered correctly, once per game.
+async function handleUseSteal(){
+  const s = await loadSession(state.code) || state.session;
+  const qIdx = s.currentIndex;
+  s.powerups = s.powerups || {};
+  const mine = s.powerups[state.teamId] || { freeze:1, steal:1 };
+  if(mine.steal <= 0) return;
+  s.stolenLog = s.stolenLog || {};
+  if((s.stolenLog[qIdx]||[]).includes(state.teamId)) return; // already stolen this round
+
+  const ids = Object.keys(s.teams);
+  const ranked = ids.map(id=>({id, score:s.scores[id]||0})).sort((a,b)=>b.score-a.score);
+  const leader = ranked[0];
+  if(!leader || leader.id === state.teamId) return;
+
+  const STEAL_AMOUNT = 150;
+  const taken = Math.min(STEAL_AMOUNT, s.scores[leader.id]||0);
+  s.scores[leader.id] = (s.scores[leader.id]||0) - taken;
+  s.scores[state.teamId] = (s.scores[state.teamId]||0) + taken;
+  mine.steal -= 1;
+  s.powerups[state.teamId] = mine;
+  s.stolenLog[qIdx] = s.stolenLog[qIdx] || [];
+  s.stolenLog[qIdx].push(state.teamId);
+
+  await saveSession(state.code, s);
+  state.session = s;
+  playStealSound();
   render();
 }
 
@@ -847,12 +1218,15 @@ document.addEventListener('click', async (e)=>{
   else if(action === 'reveal-now') handleRevealNow();
   else if(action === 'next-question') handleNextQuestion();
   else if(action === 'join-session') handleJoinSession();
-  else if(action === 'submit-answer') handleSubmitAnswer(parseInt(el.getAttribute('data-idx'),10));
+  else if(action === 'submit-answer') handleSubmitAnswer(el.getAttribute('data-idx'));
+  else if(action === 'use-freeze') handleUseFreeze(el.getAttribute('data-target'));
+  else if(action === 'use-steal') handleUseSteal();
   else if(action === 'reset'){
     stopPolling(); stopTicker();
     Object.assign(state, {
       role:null, screen:'landing', code:null, session:null, teamId:null, teamName:null,
-      answeredIndex:-1, newQ:{text:'',opts:['','','',''],correct:0}, error:''
+      answeredIndex:-1, newQ:{type:'mcq',text:'',opts:['','','',''],correct:0,tfAnswer:true,imageUrl:'',doublePoints:false},
+      lastBeepSecond:null, celebratedIndex:-1, error:''
     });
     render();
   }
@@ -863,11 +1237,17 @@ document.addEventListener('input', (e)=>{
   if(state.screen !== 'host-setup') return;
   const id = e.target.id;
   if(id === 'qtext') state.newQ.text = e.target.value;
+  else if(id === 'imageUrl') state.newQ.imageUrl = e.target.value;
   else if(id && id.startsWith('opt')) state.newQ.opts[parseInt(id.replace('opt',''),10)] = e.target.value;
   else if(id === 'correctSelect') state.newQ.correct = parseInt(e.target.value,10);
+  else if(id === 'doublePoints') state.newQ.doublePoints = e.target.checked;
 });
 document.addEventListener('change', (e)=>{
+  if(state.screen !== 'host-setup') return;
   if(e.target.id === 'correctSelect'){ state.newQ.correct = parseInt(e.target.value,10); render(); }
+  else if(e.target.id === 'qtype'){ state.newQ.type = e.target.value; render(); }
+  else if(e.target.id === 'tfSelect'){ state.newQ.tfAnswer = e.target.value === 'true'; render(); }
+  else if(e.target.id === 'doublePoints'){ state.newQ.doublePoints = e.target.checked; render(); }
 });
 
 // ---------- init: auto-detect ?session=CODE for QR joins ----------
