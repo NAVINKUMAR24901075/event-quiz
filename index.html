@@ -229,6 +229,18 @@
   .podium-col.silver{background:#C9CEDB;height:130px;order:1;}
   .podium-col.bronze{background:#E0A672;height:105px;order:3;}
   .podium-col.gold *{color:var(--ink);}
+
+  .hub-pulse{ animation: hub-glow 1.6s ease-in-out infinite; }
+  @keyframes hub-glow{
+    0%,100%{ filter: drop-shadow(0 0 0px rgba(255,176,32,0.6)); }
+    50%{ filter: drop-shadow(0 0 20px rgba(255,176,32,0.95)); }
+  }
+
+  .pill{
+    display:inline-block;background:rgba(255,255,255,0.08);color:var(--slate);
+    font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;
+    padding:3px 9px;border-radius:999px;vertical-align:middle;
+  }
 </style>
 </head>
 <body>
@@ -252,7 +264,7 @@ const state = {
   teamId: null,
   teamName: null,
   answeredIndex: -1,   // last question index this team has locked in an answer for
-  newQ: { type:'mcq', text:'', opts:['','','',''], correct:0, tfAnswer:true, imageUrl:'', doublePoints:false }, // draft question form
+  newQ: { type:'mcq', text:'', opts:['','','',''], correct:0, tfAnswer:true, imageUrl:'', emojiClue:'', scrambled:'', optionA:'', optionB:'', doublePoints:false }, // draft question form
   pollTimer: null,
   tickTimer: null,
   lastBeepSecond: null, // guards against re-beeping on the same second during a tick
@@ -268,6 +280,25 @@ const ROASTS = [
   "Latency levels: dial-up modem. 📠",
   "Somewhere, a sensor is reporting faster than that. 🐌"
 ];
+
+const NAME_SUGGESTIONS = [
+  "Byte Me", "404 Signal Not Found", "The Overheated Sensors", "Ctrl+Alt+IoT",
+  "Wi-Fi Warriors", "The Packet Sniffers", "Segmentation Fault Squad", "Null Pointer Ninjas",
+  "The Baud Rates", "Firmware Over the Air", "Latency Legends", "The Edge Cases"
+];
+
+function roundTypeLabel(q){
+  switch(q.type){
+    case 'truefalse': return 'True or False Blitz';
+    case 'picture': return 'Picture Reveal';
+    case 'emoji': return 'Emoji Riddle';
+    case 'oddone': return 'Odd One Out';
+    case 'anagram': return 'Anagram Sprint';
+    case 'thisorthat': return 'This or That';
+    case 'bluff': return 'Bluff Round';
+    default: return 'Multiple Choice';
+  }
+}
 
 // ---------- sound effects (generated in-browser, no external audio files) ----------
 let _actx = null;
@@ -371,10 +402,10 @@ function computePoints(opts){
   let pts = basePoints(effectiveTimeMs, correct);
 
   if(correct){
-    if(streakBefore >= 2) pts = Math.round(pts * 1.5); // 3rd correct-in-a-row and beyond
-    if(doublePoints) pts = pts * 2;                     // Overload Round: correct pays double
+    if(streakBefore >= 2) pts = Math.round(pts * 1.5); // Strong Signal: 3rd correct-in-a-row and beyond
+    if(doublePoints) pts = pts * 2;                     // System Overload: correct pays double
   } else if(doublePoints){
-    pts = -500;                                          // Overload Round: wrong costs points
+    pts = -500;                                          // System Overload: wrong costs points
   }
   return pts;
 }
@@ -513,6 +544,13 @@ function landingScreen(){
 function hostSetupScreen(){
   const s = state.session;
   const q = state.newQ;
+  const isTF = q.type === 'truefalse';
+  const isThisOrThat = q.type === 'thisorthat';
+  const isPicture = q.type === 'picture';
+  const isEmoji = q.type === 'emoji';
+  const isAnagram = q.type === 'anagram';
+  const needsFourOptions = !isTF && !isThisOrThat;
+
   return `
   <div class="eyebrow">Question set</div>
   <h2 style="margin-bottom:18px;">Build your quiz — ${s.questions.length} question${s.questions.length===1?'':'s'} added</h2>
@@ -521,31 +559,64 @@ function hostSetupScreen(){
     <div class="field">
       <label>Round type</label>
       <select id="qtype">
-        <option value="mcq" ${q.type==='mcq'?'selected':''}>Multiple Choice (also use for Bluff / Emoji Riddle / Odd-One-Out content)</option>
-        <option value="truefalse" ${q.type==='truefalse'?'selected':''}>True or False Blitz</option>
-        <option value="picture" ${q.type==='picture'?'selected':''}>Picture Reveal</option>
+        <option value="mcq" ${q.type==='mcq'?'selected':''}>❓ Multiple Choice</option>
+        <option value="truefalse" ${q.type==='truefalse'?'selected':''}>⚡ True or False Blitz — "Fact or Fried Circuit"</option>
+        <option value="picture" ${q.type==='picture'?'selected':''}>🖼️ Picture Reveal — "Guess the Gadget"</option>
+        <option value="emoji" ${q.type==='emoji'?'selected':''}>🔤 Emoji Riddle — "IoT in Emojis"</option>
+        <option value="oddone" ${q.type==='oddone'?'selected':''}>🧩 Odd One Out</option>
+        <option value="anagram" ${q.type==='anagram'?'selected':''}>🔁 Anagram Sprint</option>
+        <option value="thisorthat" ${q.type==='thisorthat'?'selected':''}>🎭 This or That — IoT Debates (no right answer, just laughs)</option>
+        <option value="bluff" ${q.type==='bluff'?'selected':''}>🕵️ Bluff Round — Spot the Fake Fact</option>
       </select>
     </div>
 
     <div class="field">
-      <label>Question</label>
+      <label>${isThisOrThat ? 'Prompt (e.g. "Which would you rather deal with?")' : isBluffText(q.type) ? 'Prompt (e.g. "Which fact is real?")' : 'Question'}</label>
       <input type="text" id="qtext" placeholder="e.g. What is the capital of Japan?" value="${escapeHtml(q.text)}">
     </div>
 
-    ${q.type==='picture' ? `
+    ${isPicture ? `
     <div class="field">
       <label>Image URL</label>
       <input type="text" id="imageUrl" placeholder="https://..." value="${escapeHtml(q.imageUrl)}">
     </div>` : ''}
 
-    ${q.type==='truefalse' ? `
+    ${isEmoji ? `
+    <div class="field">
+      <label>Emoji clue</label>
+      <input type="text" id="emojiClue" placeholder="e.g. 🌡️📡☁️📱" value="${escapeHtml(q.emojiClue)}">
+    </div>` : ''}
+
+    ${isAnagram ? `
+    <div class="field">
+      <label>Scrambled word/phrase</label>
+      <input type="text" id="scrambled" placeholder="e.g. OSNRSE" value="${escapeHtml(q.scrambled)}" style="text-transform:uppercase;">
+    </div>` : ''}
+
+    ${isTF ? `
     <div class="field">
       <label>Correct answer</label>
       <select id="tfSelect">
         <option value="true" ${q.tfAnswer?'selected':''}>True</option>
         <option value="false" ${!q.tfAnswer?'selected':''}>False</option>
       </select>
-    </div>` : `
+    </div>` : ''}
+
+    ${isThisOrThat ? `
+    <div class="row">
+      <div class="field" style="flex:1;min-width:200px;">
+        <label>Option A</label>
+        <input type="text" id="optionA" placeholder="e.g. Sensor with no signal" value="${escapeHtml(q.optionA)}">
+      </div>
+      <div class="field" style="flex:1;min-width:200px;">
+        <label>Option B</label>
+        <input type="text" id="optionB" placeholder="e.g. Cloud with no data" value="${escapeHtml(q.optionB)}">
+      </div>
+    </div>
+    <p class="footnote" style="margin-top:-8px;margin-bottom:16px;">This or That is for laughs only — every team gets 0 points, results show as a live percentage split.</p>
+    ` : ''}
+
+    ${needsFourOptions ? `
     <div class="row">
       ${[0,1,2,3].map(i=>`
         <div class="field" style="flex:1;min-width:200px;">
@@ -559,12 +630,13 @@ function hostSetupScreen(){
       <select id="correctSelect">
         ${[0,1,2,3].map(i=>`<option value="${i}" ${i===q.correct?'selected':''}>Option ${String.fromCharCode(65+i)}</option>`).join('')}
       </select>
-    </div>`}
+    </div>` : ''}
 
+    ${!isThisOrThat ? `
     <div class="field" style="display:flex;align-items:center;gap:10px;">
       <input type="checkbox" id="doublePoints" style="width:auto;" ${q.doublePoints?'checked':''}>
-      <label style="margin:0;">⚡ Overload Round — wrong answers cost 500 points, correct answers pay double</label>
-    </div>
+      <label style="margin:0;">🎯 System Overload — Double or Nothing (wrong costs 500 pts, correct pays double)</label>
+    </div>` : ''}
 
     <button class="btn" data-action="add-question">+ Add Question</button>
   </div>
@@ -575,8 +647,8 @@ function hostSetupScreen(){
     ${s.questions.map((qq,idx)=>`
       <div class="qlist-item">
         <div>
-          <p>${idx+1}. ${qq.type==='truefalse'?'🔀':qq.type==='picture'?'🖼️':'❓'} ${escapeHtml(qq.text)} ${qq.doublePoints?'<span class="overload-badge" style="margin-left:6px;">⚡ Overload</span>':''}</p>
-          <div class="opts-mini">${qq.type==='truefalse' ? 'Correct: ' + (qq.tfAnswer?'True':'False') : 'Correct: ' + String.fromCharCode(65+qq.correct) + ' — ' + escapeHtml(qq.options[qq.correct])}</div>
+          <p>${idx+1}. ${escapeHtml(qq.text)} <span class="pill" style="margin-left:6px;">${roundTypeLabel(qq)}</span> ${qq.doublePoints?'<span class="overload-badge" style="margin-left:6px;">🎯 Overload</span>':''}</p>
+          <div class="opts-mini">${qlistCorrectSummary(qq)}</div>
         </div>
         <button class="btn-ghost btn" style="padding:8px 14px;font-size:12px;" data-action="del-question" data-idx="${idx}">Remove</button>
       </div>
@@ -586,6 +658,12 @@ function hostSetupScreen(){
   <div class="divider"></div>
   <button class="btn btn-cyan" data-action="open-lobby" ${s.questions.length===0?'disabled':''}>Open Lobby &amp; Show QR →</button>
   `;
+}
+function isBluffText(type){ return type==='bluff'; }
+function qlistCorrectSummary(qq){
+  if(qq.type==='truefalse') return 'Correct: ' + (qq.tfAnswer?'True':'False');
+  if(qq.type==='thisorthat') return `Poll: "${escapeHtml(qq.optionA)}" vs "${escapeHtml(qq.optionB)}" — no correct answer`;
+  return 'Correct: ' + String.fromCharCode(65+qq.correct) + ' — ' + escapeHtml(qq.options[qq.correct]);
 }
 
 // ---------- HOST: lobby ----------
@@ -615,6 +693,13 @@ function hostLobbyScreen(){
 }
 
 // ---------- shared: render a question body for any round type (spectator/no interaction) ----------
+// A short "clue" line shown above the answer options for round types that need one.
+function questionExtraClue(q){
+  if(q.type === 'emoji') return `<div style="font-size:42px;letter-spacing:8px;margin:14px 0;text-align:center;">${escapeHtml(q.emojiClue)}</div>`;
+  if(q.type === 'anagram') return `<div class="mono" style="font-size:30px;letter-spacing:5px;margin:14px 0;text-align:center;color:var(--amber);font-weight:700;">${escapeHtml(q.scrambled)}</div>`;
+  return '';
+}
+
 function questionBodyStatic(q, rem){
   if(q.type === 'truefalse'){
     return `<div class="tf-grid">
@@ -622,6 +707,13 @@ function questionBodyStatic(q, rem){
       <div class="tf-opt false-opt" style="cursor:default;">✗ False</div>
     </div>`;
   }
+  if(q.type === 'thisorthat'){
+    return `<div class="tf-grid">
+      <div class="tf-opt true-opt" style="cursor:default;">${escapeHtml(q.optionA)}</div>
+      <div class="tf-opt false-opt" style="cursor:default;">${escapeHtml(q.optionB)}</div>
+    </div>`;
+  }
+  const clue = questionExtraClue(q);
   if(q.type === 'picture'){
     const blur = Math.max(0, Math.min(20, Math.round(rem/QUESTION_SECONDS*20)));
     return `<div class="pic-frame"><img src="${escapeHtml(q.imageUrl)}" style="filter:blur(${blur}px);" alt=""></div>
@@ -632,7 +724,7 @@ function questionBodyStatic(q, rem){
         </div>`).join('')}
     </div>`;
   }
-  return `<div class="opt-grid">
+  return clue + `<div class="opt-grid">
     ${q.options.map((opt,i)=>`
       <div class="opt opt-${i}" style="cursor:default;">
         <span class="badge">${String.fromCharCode(65+i)}</span><span>${escapeHtml(opt)}</span>
@@ -650,15 +742,11 @@ function hostQuestionScreen(){
   const answeredCount = Object.keys(answersForQ).length;
   const totalTeams = Object.keys(s.teams).length;
 
-  if(rem <= 0 && s.phase === 'question' && state.role==='host'){
-    // auto move to reveal once, guarded in click handler via timer check
-  }
-
   return `
   <div class="qbanner">
     <div>
-      <div class="qnum">Question ${idx+1} of ${s.questions.length}${q.type==='truefalse'?' · True or False Blitz':q.type==='picture'?' · Picture Reveal':''}</div>
-      ${q.doublePoints ? `<div class="overload-badge">⚡ Overload Round — double or nothing</div>` : ''}
+      <div class="qnum">Question ${idx+1} of ${s.questions.length} · ${roundTypeLabel(q)}</div>
+      ${q.doublePoints ? `<div class="overload-badge">🎯 System Overload — Double or Nothing</div>` : ''}
       <div class="qtext">${escapeHtml(q.text)}</div>
     </div>
     ${clockRing(rem, QUESTION_SECONDS, 96)}
@@ -673,15 +761,33 @@ function hostQuestionScreen(){
 }
 
 // ---------- shared: render the "correct answer" reference block for reveal screens ----------
-function revealAnswerBlock(q){
+function revealAnswerBlock(q, s, idx){
   if(q.type === 'truefalse'){
     return `<div class="tf-grid">
       <div class="tf-opt true-opt ${q.tfAnswer?'correct':''}" style="cursor:default;">✓ True${q.tfAnswer?' ✓':''}</div>
       <div class="tf-opt false-opt ${!q.tfAnswer?'correct':''}" style="cursor:default;">✗ False${!q.tfAnswer?' ✓':''}</div>
     </div>`;
   }
+  if(q.type === 'thisorthat'){
+    const answersForQ = (s.answers && s.answers[idx]) || {};
+    const vals = Object.values(answersForQ);
+    const total = vals.length || 1;
+    const countA = vals.filter(a=>a.selected==='A').length;
+    const countB = vals.filter(a=>a.selected==='B').length;
+    const pctA = Math.round(countA/total*100);
+    const pctB = Math.round(countB/total*100);
+    return `<div class="tf-grid">
+      <div class="tf-opt true-opt" style="cursor:default;flex-direction:column;gap:4px;">
+        <span>${escapeHtml(q.optionA)}</span><span style="font-size:26px;">${pctA}%</span>
+      </div>
+      <div class="tf-opt false-opt" style="cursor:default;flex-direction:column;gap:4px;">
+        <span>${escapeHtml(q.optionB)}</span><span style="font-size:26px;">${pctB}%</span>
+      </div>
+    </div>`;
+  }
+  const clue = questionExtraClue(q);
   const imgBlock = q.type === 'picture' ? `<div class="pic-frame"><img src="${escapeHtml(q.imageUrl)}" alt=""></div>` : '';
-  return imgBlock + `<div class="opt-grid">
+  return imgBlock + clue + `<div class="opt-grid">
     ${q.options.map((opt,i)=>`
       <div class="opt opt-${i} ${i===q.correct?'correct':''}" style="cursor:default;">
         <span class="badge">${String.fromCharCode(65+i)}</span><span>${escapeHtml(opt)}${i===q.correct?' ✓':''}</span>
@@ -690,6 +796,7 @@ function revealAnswerBlock(q){
 }
 function formatAnswer(q, selected){
   if(q.type === 'truefalse') return selected ? 'True' : 'False';
+  if(q.type === 'thisorthat') return selected === 'A' ? q.optionA : q.optionB;
   return String.fromCharCode(65+selected);
 }
 
@@ -711,22 +818,22 @@ function hostRevealScreen(){
   <div class="qbanner">
     <div>
       <div class="qnum">Question ${idx+1} of ${s.questions.length} — Results</div>
-      ${q.doublePoints ? `<div class="overload-badge">⚡ Overload Round</div>` : ''}
+      ${q.doublePoints ? `<div class="overload-badge">🎯 System Overload — Double or Nothing</div>` : ''}
       <div class="qtext">${escapeHtml(q.text)}</div>
     </div>
   </div>
-  ${revealAnswerBlock(q)}
+  ${revealAnswerBlock(q, s, idx)}
   <div class="divider"></div>
   <h3 style="margin-bottom:10px;">This round</h3>
   ${rows.length ? `<table><thead><tr><th>Team</th><th>Answer</th><th>Time</th><th>Points</th></tr></thead><tbody>
     ${rows.map(r=>`<tr>
       <td>${escapeHtml(r.name)}${r.frozen?' ❄️':''}${r.streakBefore>=2 && r.correct?' 🔥':''}</td>
-      <td>${formatAnswer(q,r.selected)} ${r.correct?'✓':'✗'}</td>
+      <td>${formatAnswer(q,r.selected)} ${r.correct===null?'':(r.correct?'✓':'✗')}</td>
       <td class="mono">${(r.timeMs/1000).toFixed(1)}s</td>
       <td class="pts ${r.points===0?'zero':''}">${r.points>=0?'+':''}${r.points}</td>
     </tr>`).join('')}
   </tbody></table>
-  ${slowest && rows.length>1 ? `<div class="roast">${escapeHtml(slowest.name)}: ${roastLine}</div>` : ''}
+  ${(q.type !== 'thisorthat' && slowest && rows.length>1) ? `<div class="roast">${escapeHtml(slowest.name)}: ${roastLine}</div>` : ''}
   ` : `<div class="empty">No team answered in time.</div>`}
   <div class="divider"></div>
   <h3 style="margin-bottom:10px;">Leaderboard</h3>
@@ -740,26 +847,60 @@ function hostFinishedScreen(){
   const s = state.session;
   const ids = Object.keys(s.teams);
   const ranked = ids.map(id=>({id, name:s.teams[id], score:s.scores[id]||0})).sort((a,b)=>b.score-a.score);
-  const top3 = ranked.slice(0,3);
-  const podiumClasses = ['gold','silver','bronze'];
-  const medals = ['🥇','🥈','🥉'];
   return `
   <div class="status-banner">
     <div class="eyebrow">Quiz complete</div>
-    <h2>Final leaderboard</h2>
+    <h2>Final network topology</h2>
   </div>
-  ${top3.length ? `<div class="podium">
-    ${top3.map((r,i)=>`
-      <div class="podium-col ${podiumClasses[i]}" style="animation-delay:${i*0.12}s;">
-        <div class="medal">${medals[i]}</div>
-        <div class="pname">${escapeHtml(r.name)}</div>
-        <div class="pscore">${r.score} pts</div>
-      </div>`).join('')}
-  </div>` : ''}
+  ${networkTopologyHTML(ranked)}
+  <div class="divider"></div>
+  <h3 style="margin-bottom:10px;">Full leaderboard</h3>
   <div class="card">${leaderboardHTML(s)}</div>
   <div class="center" style="margin-top:24px;">
     <button class="btn-ghost btn" data-action="reset">Start a New Session</button>
   </div>
+  `;
+}
+
+// Podium reimagined as a network diagram: rank 1 is the glowing central hub,
+// everyone else branches off as connected nodes — sized/colored by rank.
+function networkTopologyHTML(ranked){
+  if(ranked.length===0) return `<div class="empty">No teams yet.</div>`;
+  const hub = ranked[0];
+  const spokes = ranked.slice(1,6); // show up to 5 orbiting nodes for clarity
+  const size = 420;
+  const cx = size/2, cy = size/2 - 6;
+  const hubR = 46, spokeR = 30, orbit = 150;
+  const n = spokes.length;
+
+  const nodes = spokes.map((r,i)=>{
+    const angle = n>0 ? (i/n)*Math.PI*2 - Math.PI/2 : 0;
+    return { ...r, x: cx + orbit*Math.cos(angle), y: cy + orbit*Math.sin(angle), rank: i+2 };
+  });
+
+  const lines = nodes.map(node=>
+    `<line x1="${cx}" y1="${cy}" x2="${node.x.toFixed(1)}" y2="${node.y.toFixed(1)}" stroke="rgba(255,255,255,0.18)" stroke-width="2"/>`
+  ).join('');
+
+  const nodeColor = (i)=> i===0 ? '#C9CEDB' : i===1 ? '#E0A672' : '#3A3F52';
+
+  const circles = nodes.map((node,i)=>`
+    <circle cx="${node.x.toFixed(1)}" cy="${node.y.toFixed(1)}" r="${spokeR}" fill="${nodeColor(i)}" stroke="rgba(255,255,255,0.12)" stroke-width="2"/>
+    <text x="${node.x.toFixed(1)}" y="${(node.y+spokeR+18).toFixed(1)}" text-anchor="middle" fill="var(--paper)" font-family="Space Grotesk, sans-serif" font-size="12" font-weight="700">${escapeHtml(node.name)}</text>
+    <text x="${node.x.toFixed(1)}" y="${(node.y+spokeR+33).toFixed(1)}" text-anchor="middle" fill="var(--slate)" font-family="Space Mono, monospace" font-size="10">${node.score} pts</text>
+  `).join('');
+
+  return `
+  <div class="center" style="overflow-x:auto;">
+    <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" style="max-width:100%;height:auto;">
+      ${lines}
+      <circle cx="${cx}" cy="${cy}" r="${hubR}" fill="var(--amber)" class="hub-pulse"/>
+      <text x="${cx}" y="${cy-4}" text-anchor="middle" fill="var(--ink)" font-family="Space Grotesk, sans-serif" font-weight="700" font-size="14">${escapeHtml(hub.name)}</text>
+      <text x="${cx}" y="${cy+15}" text-anchor="middle" fill="var(--ink)" font-family="Space Mono, monospace" font-size="12">${hub.score} pts</text>
+      ${circles}
+    </svg>
+  </div>
+  ${ranked.length>6 ? `<p class="footnote center" style="text-align:center;">+${ranked.length-6} more team${ranked.length-6===1?'':'s'} in the full leaderboard below</p>` : ''}
   `;
 }
 
@@ -788,7 +929,10 @@ function teamJoinScreen(){
     </div>
     <div class="field">
       <label>Team name</label>
-      <input type="text" id="joinName" placeholder="e.g. The Nightowls">
+      <div class="row" style="gap:8px;">
+        <input type="text" id="joinName" placeholder="e.g. The Nightowls" style="flex:1;">
+        <button type="button" class="btn-ghost btn" style="padding:14px 16px;font-size:12px;white-space:nowrap;" data-action="suggest-name">🎲 Surprise Me</button>
+      </div>
     </div>
     <button class="btn btn-block" data-action="join-session">Join →</button>
     ${state.error ? `<p class="footnote" style="color:var(--coral);">${state.error}</p>`:''}
@@ -824,6 +968,11 @@ function teamQuestionScreen(){
       <button class="tf-opt true-opt" data-action="submit-answer" data-idx="true" ${timeUp?'disabled':''}>✓ True</button>
       <button class="tf-opt false-opt" data-action="submit-answer" data-idx="false" ${timeUp?'disabled':''}>✗ False</button>
     </div>`;
+  } else if(q.type === 'thisorthat'){
+    body = `<div class="tf-grid">
+      <button class="tf-opt true-opt" data-action="submit-answer" data-idx="A" ${timeUp?'disabled':''}>${escapeHtml(q.optionA)}</button>
+      <button class="tf-opt false-opt" data-action="submit-answer" data-idx="B" ${timeUp?'disabled':''}>${escapeHtml(q.optionB)}</button>
+    </div>`;
   } else if(q.type === 'picture'){
     const blur = Math.max(0, Math.min(20, Math.round(rem/QUESTION_SECONDS*20)));
     body = `<div class="pic-frame"><img src="${escapeHtml(q.imageUrl)}" style="filter:blur(${blur}px);" alt=""></div>
@@ -834,7 +983,7 @@ function teamQuestionScreen(){
         </button>`).join('')}
     </div>`;
   } else {
-    body = `<div class="opt-grid">
+    body = questionExtraClue(q) + `<div class="opt-grid">
       ${q.options.map((opt,i)=>`
         <button class="opt opt-${i}" data-action="submit-answer" data-idx="${i}" ${timeUp?'disabled':''}>
           <span class="badge">${String.fromCharCode(65+i)}</span><span>${escapeHtml(opt)}</span>
@@ -845,21 +994,21 @@ function teamQuestionScreen(){
   return `
   <div class="qbanner">
     <div>
-      <div class="qnum">Question ${idx+1} of ${s.questions.length}${q.type==='truefalse'?' · True or False Blitz':q.type==='picture'?' · Picture Reveal':''}</div>
-      ${q.doublePoints ? `<div class="overload-badge">⚡ Overload Round — double or nothing</div>` : ''}
+      <div class="qnum">Question ${idx+1} of ${s.questions.length} · ${roundTypeLabel(q)}</div>
+      ${q.doublePoints ? `<div class="overload-badge">🎯 System Overload — Double or Nothing</div>` : ''}
       <div class="qtext">${escapeHtml(q.text)}</div>
     </div>
     ${clockRing(rem, QUESTION_SECONDS, 88)}
   </div>
-  ${iAmFrozen ? `<div class="roast" style="background:rgba(63,224,197,0.1);border-color:rgba(63,224,197,0.3);color:var(--cyan);">❄️ You've been jammed this round — your timing will be scored at worst-case, so just try to answer correctly!</div>` : ''}
+  ${iAmFrozen ? `<div class="roast" style="background:rgba(63,224,197,0.1);border-color:rgba(63,224,197,0.3);color:var(--cyan);">❄️ Your frequency's been jammed this round — your timing will be scored at worst-case, so just try to answer correctly!</div>` : ''}
   ${body}
-  ${(!timeUp && myPowerups.freeze > 0 && rivalTeams.length > 0 && !alreadyFroze) ? `
+  ${(!timeUp && q.type!=='thisorthat' && myPowerups.freeze > 0 && rivalTeams.length > 0 && !alreadyFroze) ? `
   <div class="powerup-row">
-    ${rivalTeams.map(tid=>`<button class="btn-power" data-action="use-freeze" data-target="${tid}">❄️ Jam ${escapeHtml(s.teams[tid])}'s signal</button>`).join('')}
+    ${rivalTeams.map(tid=>`<button class="btn-power" data-action="use-freeze" data-target="${tid}">❄️ Jam the Frequency — ${escapeHtml(s.teams[tid])}</button>`).join('')}
   </div>
   <p class="footnote" style="margin-top:6px;">You have ${myPowerups.freeze} freeze charge${myPowerups.freeze===1?'':'s'} left.</p>
   ` : ''}
-  ${alreadyFroze ? `<p class="footnote" style="margin-top:10px;">❄️ Freeze used this round.</p>` : ''}
+  ${alreadyFroze ? `<p class="footnote" style="margin-top:10px;">❄️ Frequency jam already used this round.</p>` : ''}
   ${timeUp ? `<p class="footnote center" style="text-align:center;margin-top:14px;">Time's up — waiting for the host to reveal results.</p>`:''}
   `;
 }
@@ -880,7 +1029,7 @@ function teamAnsweredScreen(){
     ${clockRing(rem, QUESTION_SECONDS, 88)}
     <h2 style="margin-top:18px;">Answer locked in</h2>
     <p>You chose <strong>${mine? formatAnswer(q, mine.selected):'—'}</strong> in ${mine?(mine.timeMs/1000).toFixed(1):'—'}s. Waiting on other teams…</p>
-    ${mine && mine.frozen ? `<p class="footnote" style="color:var(--cyan);">❄️ Your signal was jammed this round.</p>` : ''}
+    ${mine && mine.frozen ? `<p class="footnote" style="color:var(--cyan);">❄️ Your frequency was jammed this round.</p>` : ''}
   </div>
   `;
 }
@@ -906,9 +1055,12 @@ function teamRevealScreen(){
       <div class="tf-opt true-opt ${q.tfAnswer?'correct':(mine && mine.selected===true && !mine.correct?'wrong':'')}" style="cursor:default;">✓ True${q.tfAnswer?' ✓':''}</div>
       <div class="tf-opt false-opt ${!q.tfAnswer?'correct':(mine && mine.selected===false && !mine.correct?'wrong':'')}" style="cursor:default;">✗ False${!q.tfAnswer?' ✓':''}</div>
     </div>`;
+  } else if(q.type === 'thisorthat'){
+    renderedOptions = revealAnswerBlock(q, s, idx);
   } else {
+    const clue = questionExtraClue(q);
     const imgBlock = q.type === 'picture' ? `<div class="pic-frame"><img src="${escapeHtml(q.imageUrl)}" alt=""></div>` : '';
-    renderedOptions = imgBlock + `<div class="opt-grid">
+    renderedOptions = imgBlock + clue + `<div class="opt-grid">
       ${q.options.map((opt,i)=>`
         <div class="opt opt-${i} ${i===q.correct?'correct':(mine && mine.selected===i && i!==q.correct?'wrong':'')}" style="cursor:default;">
           <span class="badge">${String.fromCharCode(65+i)}</span><span>${escapeHtml(opt)}${i===q.correct?' ✓':''}</span>
@@ -926,11 +1078,15 @@ function teamRevealScreen(){
   ${renderedOptions}
   <div class="divider"></div>
   <div class="card center">
-    ${mine
+    ${q.type === 'thisorthat'
+      ? `<h2 style="color:var(--slate);">Just for laughs — no points this round 🎭</h2>
+         <p class="footnote">${mine ? 'You picked: '+escapeHtml(formatAnswer(q, mine.selected)) : 'No answer submitted.'}</p>`
+      : mine
       ? `<h2 style="color:${mine.points>0?'var(--cyan)':(mine.points<0?'var(--coral)':'var(--slate)')};">${mine.points!==0? (mine.points>0?'+':'')+mine.points+' points':'No points'}</h2>
-         <p class="footnote">${mine.correct? 'Nice — answered correctly in '+(mine.timeMs/1000).toFixed(1)+'s.' : (mine.points<0 ? 'Overload Round — wrong answers cost points this time.' : 'Not quite this round.')}</p>
-         ${mine.frozen ? `<p class="footnote" style="color:var(--cyan);">❄️ Your signal was jammed this round — timing was capped.</p>` : ''}
-         ${mine.correct && mine.streakBefore>=2 ? `<div class="streak-flame">🔥 Signal Streak x1.5 applied!</div>` : ''}`
+         <p class="footnote">${mine.correct? 'Nice — answered correctly in '+(mine.timeMs/1000).toFixed(1)+'s.' : (mine.points<0 ? 'System Overload — wrong answers cost points this time.' : 'Not quite this round.')}</p>
+         ${mine.frozen ? `<p class="footnote" style="color:var(--cyan);">❄️ Your frequency was jammed this round — timing was capped.</p>` : ''}
+         ${mine.correct && mine.streakBefore>=2 ? `<div class="streak-flame">🔥 Strong Signal! x1.5 streak bonus applied.</div>` : ''}
+         ${!mine.correct && mine.streakBefore>=1 ? `<div class="footnote" style="color:var(--coral);">📉 Signal Dropped — streak reset.</div>` : ''}`
       : `<h2 style="color:var(--slate);">No answer submitted</h2>`}
   </div>
   ${canSteal ? `<div class="center" style="margin-top:14px;">
@@ -1000,28 +1156,46 @@ function afterRender(){
 async function handleAddQuestion(){
   const type = document.getElementById('qtype').value;
   const text = document.getElementById('qtext').value.trim();
-  const doublePoints = document.getElementById('doublePoints').checked;
-  if(!text){ state.error = 'Fill in the question text.'; render(); return; }
+  const doublePoints = type === 'thisorthat' ? false : document.getElementById('doublePoints').checked;
+  if(!text){ state.error = 'Fill in the question/prompt text.'; render(); return; }
 
   let newQuestion;
   if(type === 'truefalse'){
     const tfAnswer = document.getElementById('tfSelect').value === 'true';
     newQuestion = { type, text, tfAnswer, doublePoints };
+  } else if(type === 'thisorthat'){
+    const optionA = document.getElementById('optionA').value.trim();
+    const optionB = document.getElementById('optionB').value.trim();
+    if(!optionA || !optionB){ state.error = 'Fill in both Option A and Option B.'; render(); return; }
+    newQuestion = { type, text, optionA, optionB, doublePoints:false };
   } else {
+    // mcq, picture, emoji, oddone, anagram, bluff all share the 4-option shape
     const opts = [0,1,2,3].map(i=>document.getElementById('opt'+i).value.trim());
     const correct = parseInt(document.getElementById('correctSelect').value, 10);
     if(opts.some(o=>!o)){ state.error = 'Fill in all four options.'; render(); return; }
-    const imageUrl = type === 'picture' ? document.getElementById('imageUrl').value.trim() : '';
-    if(type === 'picture' && !imageUrl){ state.error = 'Add an image URL for a Picture Reveal round.'; render(); return; }
     newQuestion = { type, text, options: opts, correct, doublePoints };
-    if(type === 'picture') newQuestion.imageUrl = imageUrl;
+    if(type === 'picture'){
+      const imageUrl = document.getElementById('imageUrl').value.trim();
+      if(!imageUrl){ state.error = 'Add an image URL for a Picture Reveal round.'; render(); return; }
+      newQuestion.imageUrl = imageUrl;
+    }
+    if(type === 'emoji'){
+      const emojiClue = document.getElementById('emojiClue').value.trim();
+      if(!emojiClue){ state.error = 'Add the emoji clue for an Emoji Riddle round.'; render(); return; }
+      newQuestion.emojiClue = emojiClue;
+    }
+    if(type === 'anagram'){
+      const scrambled = document.getElementById('scrambled').value.trim();
+      if(!scrambled){ state.error = 'Add the scrambled word/phrase for an Anagram Sprint round.'; render(); return; }
+      newQuestion.scrambled = scrambled;
+    }
   }
 
   state.error = '';
   const s = state.session;
   s.questions.push(newQuestion);
   await saveSession(state.code, s);
-  state.newQ = { type:'mcq', text:'', opts:['','','',''], correct:0, tfAnswer:true, imageUrl:'', doublePoints:false };
+  state.newQ = { type:'mcq', text:'', opts:['','','',''], correct:0, tfAnswer:true, imageUrl:'', emojiClue:'', scrambled:'', optionA:'', optionB:'', doublePoints:false };
   render();
 }
 
@@ -1110,6 +1284,18 @@ async function handleSubmitAnswer(rawSelected){
   if(s.answers[qIdx] && s.answers[qIdx][state.teamId]) return; // already answered
   const timeMs = Date.now() - s.questionStartedAt;
   const q = s.questions[qIdx];
+
+  if(q.type === 'thisorthat'){
+    // Just-for-laughs poll: no correct answer, no points, streak untouched.
+    if(!s.answers[qIdx]) s.answers[qIdx] = {};
+    s.answers[qIdx][state.teamId] = { selected: rawSelected, timeMs, correct: null, points: 0, streakBefore: (s.streaks&&s.streaks[state.teamId])||0, frozen:false };
+    await saveSession(state.code, s);
+    state.session = s;
+    state.answeredIndex = qIdx;
+    state.screen = 'team-answered';
+    render();
+    return;
+  }
 
   let selected, correct;
   if(q.type === 'truefalse'){
@@ -1218,6 +1404,11 @@ document.addEventListener('click', async (e)=>{
   else if(action === 'reveal-now') handleRevealNow();
   else if(action === 'next-question') handleNextQuestion();
   else if(action === 'join-session') handleJoinSession();
+  else if(action === 'suggest-name'){
+    const pick = NAME_SUGGESTIONS[Math.floor(Math.random()*NAME_SUGGESTIONS.length)];
+    const inp = document.getElementById('joinName');
+    if(inp) inp.value = pick;
+  }
   else if(action === 'submit-answer') handleSubmitAnswer(el.getAttribute('data-idx'));
   else if(action === 'use-freeze') handleUseFreeze(el.getAttribute('data-target'));
   else if(action === 'use-steal') handleUseSteal();
@@ -1225,7 +1416,7 @@ document.addEventListener('click', async (e)=>{
     stopPolling(); stopTicker();
     Object.assign(state, {
       role:null, screen:'landing', code:null, session:null, teamId:null, teamName:null,
-      answeredIndex:-1, newQ:{type:'mcq',text:'',opts:['','','',''],correct:0,tfAnswer:true,imageUrl:'',doublePoints:false},
+      answeredIndex:-1, newQ:{type:'mcq',text:'',opts:['','','',''],correct:0,tfAnswer:true,imageUrl:'',emojiClue:'',scrambled:'',optionA:'',optionB:'',doublePoints:false},
       lastBeepSecond:null, celebratedIndex:-1, error:''
     });
     render();
@@ -1238,7 +1429,11 @@ document.addEventListener('input', (e)=>{
   const id = e.target.id;
   if(id === 'qtext') state.newQ.text = e.target.value;
   else if(id === 'imageUrl') state.newQ.imageUrl = e.target.value;
-  else if(id && id.startsWith('opt')) state.newQ.opts[parseInt(id.replace('opt',''),10)] = e.target.value;
+  else if(id === 'emojiClue') state.newQ.emojiClue = e.target.value;
+  else if(id === 'scrambled') state.newQ.scrambled = e.target.value;
+  else if(id === 'optionA') state.newQ.optionA = e.target.value;
+  else if(id === 'optionB') state.newQ.optionB = e.target.value;
+  else if(id && /^opt[0-3]$/.test(id)) state.newQ.opts[parseInt(id.replace('opt',''),10)] = e.target.value;
   else if(id === 'correctSelect') state.newQ.correct = parseInt(e.target.value,10);
   else if(id === 'doublePoints') state.newQ.doublePoints = e.target.checked;
 });
