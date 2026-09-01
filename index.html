@@ -281,6 +281,7 @@ const state = {
   pollTimer: null,
   tickTimer: null,
   lastBeepSecond: null, // guards against re-beeping on the same second during a tick
+  timeUpRendered: false, // guards against re-rendering repeatedly once a question's clock hits 0
   celebratedIndex: -1,  // guards against re-firing confetti for the same question
   autoRevealedIndex: -1, // guards against re-triggering auto-reveal for the same question
   error: ''
@@ -442,11 +443,17 @@ function startPolling(){
     if(s){
       const prevPhase = state.session ? state.session.phase : null;
       const prevIndex = state.session ? state.session.currentIndex : null;
+      const prevSnapshot = state.session ? JSON.stringify(state.session) : null;
       state.session = s;
+      const prevScreen = state.screen;
       autoAdvanceScreen(prevPhase, prevIndex);
       await maybeAutoReveal(s);
+      // Only tear down and rebuild the DOM if something a person can actually
+      // see has changed — otherwise this 1.2s poll would itself occasionally
+      // eat a click the same way the old 250ms ticker did.
+      const changed = prevScreen !== state.screen || prevSnapshot !== JSON.stringify(state.session);
+      if(changed) render();
     }
-    render();
   }, 1200);
 }
 function stopPolling(){
@@ -455,11 +462,68 @@ function stopPolling(){
 }
 function startTicker(){
   stopTicker();
-  state.tickTimer = setInterval(render, 250);
+  state.timeUpRendered = false;
+  state.tickTimer = setInterval(tickClock, 250);
 }
 function stopTicker(){
   if(state.tickTimer) clearInterval(state.tickTimer);
   state.tickTimer = null;
+}
+
+// Runs 4x/sec while a question is live. Deliberately does NOT call the full
+// render() on every tick — render() replaces the entire screen's innerHTML,
+// which was destroying and recreating the answer buttons out from under
+// people's cursors/taps every 250ms and made clicks intermittently miss
+// (worst on laptops, where a click's mousedown→mouseup window is more likely
+// to straddle one of those rebuilds). Instead we patch just the countdown
+// ring, the picture-reveal blur, and the beep — all of which change every
+// tick — directly in the DOM, and only trigger one real render() at the
+// single moment the clock actually reaches zero (so buttons can pick up
+// their `disabled` state).
+function tickClock(){
+  const rem = remainingSeconds();
+
+  if(rem <= 0){
+    if(!state.timeUpRendered){
+      state.timeUpRendered = true;
+      render();
+    }
+    return;
+  }
+  state.timeUpRendered = false;
+
+  updateClockDisplays(rem);
+
+  if(rem <= 5 && state.lastBeepSecond !== rem){
+    state.lastBeepSecond = rem;
+    playLowBatterySound();
+  } else if(rem > 5){
+    state.lastBeepSecond = null;
+  }
+}
+
+// Directly patches the already-rendered countdown ring(s) and any live
+// Picture Reveal blur, without touching the rest of the DOM.
+function updateClockDisplays(rem){
+  document.querySelectorAll('.clockwrap').forEach(wrap=>{
+    const arc = wrap.querySelector('.clock-arc');
+    const num = wrap.querySelector('.clock-num');
+    if(!arc || !num) return;
+    const size = parseFloat(wrap.querySelector('svg').getAttribute('width')) || 130;
+    const r = size/2 - 10;
+    const c = 2*Math.PI*r;
+    const frac = Math.max(0, Math.min(1, rem/QUESTION_SECONDS));
+    const offset = c * (1-frac);
+    const color = rem <= 10 ? 'var(--coral)' : (rem <= 30 ? 'var(--amber)' : 'var(--cyan)');
+    arc.setAttribute('stroke-dashoffset', offset);
+    arc.setAttribute('stroke', color);
+    num.textContent = rem;
+  });
+
+  document.querySelectorAll('.pic-reveal-img').forEach(img=>{
+    const blur = Math.max(0, Math.min(20, Math.round(rem/QUESTION_SECONDS*20)));
+    img.style.filter = `blur(${blur}px)`;
+  });
 }
 
 function autoAdvanceScreen(prevPhase, prevIndex){
@@ -516,10 +580,10 @@ function clockRing(remaining, total, size){
   <div class="clockwrap">
     <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
       <circle cx="${size/2}" cy="${size/2}" r="${r}" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="8"/>
-      <circle cx="${size/2}" cy="${size/2}" r="${r}" fill="none" stroke="${color}" stroke-width="8"
+      <circle class="clock-arc" cx="${size/2}" cy="${size/2}" r="${r}" fill="none" stroke="${color}" stroke-width="8"
         stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${offset}"
         transform="rotate(-90 ${size/2} ${size/2})" style="transition:stroke-dashoffset .25s linear"/>
-      <text x="50%" y="53%" text-anchor="middle" fill="var(--paper)" font-family="Space Mono, monospace"
+      <text class="clock-num" x="50%" y="53%" text-anchor="middle" fill="var(--paper)" font-family="Space Mono, monospace"
         font-size="${size*0.26}" font-weight="700" dy=".05em">${remaining}</text>
     </svg>
     <div class="clocklabel">seconds left</div>
@@ -757,7 +821,7 @@ function questionBodyStatic(q, rem){
   const clue = questionExtraClue(q);
   if(q.type === 'picture'){
     const blur = Math.max(0, Math.min(20, Math.round(rem/QUESTION_SECONDS*20)));
-    return `<div class="pic-frame"><img src="${escapeHtml(q.imageUrl)}" style="filter:blur(${blur}px);" alt=""></div>
+    return `<div class="pic-frame"><img class="pic-reveal-img" src="${escapeHtml(q.imageUrl)}" style="filter:blur(${blur}px);" alt=""></div>
     <div class="opt-grid">
       ${q.options.map((opt,i)=>`
         <div class="opt opt-${i}" style="cursor:default;">
@@ -1016,7 +1080,7 @@ function teamQuestionScreen(){
     </div>`;
   } else if(q.type === 'picture'){
     const blur = Math.max(0, Math.min(20, Math.round(rem/QUESTION_SECONDS*20)));
-    body = `<div class="pic-frame"><img src="${escapeHtml(q.imageUrl)}" style="filter:blur(${blur}px);" alt=""></div>
+    body = `<div class="pic-frame"><img class="pic-reveal-img" src="${escapeHtml(q.imageUrl)}" style="filter:blur(${blur}px);" alt=""></div>
     <div class="opt-grid">
       ${q.options.map((opt,i)=>`
         <button class="opt opt-${i}" data-action="submit-answer" data-idx="${i}" ${timeUp?'disabled':''}>
@@ -1171,16 +1235,8 @@ function afterRender(){
   }
   const runningTimer = state.screen === 'host-question' || state.screen === 'team-question' || state.screen === 'team-answered';
   if(runningTimer) startTicker(); else stopTicker();
-
-  // Low-battery beep in the final 5 seconds of a live question (host & team screens).
-  if(state.screen === 'host-question' || state.screen === 'team-question'){
-    const rem = remainingSeconds();
-    if(rem > 0 && rem <= 5 && state.lastBeepSecond !== rem){
-      state.lastBeepSecond = rem;
-      playLowBatterySound();
-    }
-    if(rem > 5) state.lastBeepSecond = null;
-  }
+  // (the 4x/sec countdown + low-battery beep are handled by tickClock(), not here —
+  // see startTicker() — so a full re-render isn't needed just for the clock to tick)
 
   // Confetti burst the first time a team sees they answered correctly this round.
   if(state.screen === 'team-reveal' && state.session){
