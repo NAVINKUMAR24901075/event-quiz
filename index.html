@@ -256,6 +256,19 @@
 
 const QUESTION_SECONDS = 30;
 
+// Correction for device clock skew: the countdown is timed against a shared
+// timestamp (questionStartedAt) written by the host's device. If a team's
+// device clock is off from the host's (very common — phones/laptops drift
+// by seconds to minutes), the countdown will start from the wrong number on
+// that device even though everyone is looking at the same session. We fix
+// this by comparing our own clock to the server's clock (via the HTTP
+// "Date" response header, which every server sends automatically) and
+// applying that offset whenever we need "now" for timing purposes.
+let clockOffsetMs = 0;
+function nowCorrected(){
+  return Date.now() + clockOffsetMs;
+}
+
 const state = {
   role: null,          // 'host' | 'team'
   screen: 'landing',
@@ -331,6 +344,15 @@ function fireConfetti(){
 async function loadSession(code) {
     try {
         const response = await fetch(`/api/session/${code}`);
+
+        // Sync our clock offset against the server's clock on every fetch so
+        // the countdown stays correct even if this device's clock is wrong
+        // or drifts mid-session.
+        const serverDateHeader = response.headers.get('Date');
+        if(serverDateHeader){
+          const serverTime = new Date(serverDateHeader).getTime();
+          if(!isNaN(serverTime)) clockOffsetMs = serverTime - Date.now();
+        }
 
         if (!response.ok) {
             return null;
@@ -473,13 +495,13 @@ async function maybeAutoReveal(s){
 function remainingSeconds(){
   const s = state.session;
   if(!s || !s.questionStartedAt) return QUESTION_SECONDS;
-  const elapsed = (Date.now() - s.questionStartedAt)/1000;
+  const elapsed = (nowCorrected() - s.questionStartedAt)/1000;
   return Math.max(0, Math.ceil(QUESTION_SECONDS - elapsed));
 }
 function elapsedMs(){
   const s = state.session;
   if(!s || !s.questionStartedAt) return 0;
-  return Date.now() - s.questionStartedAt;
+  return nowCorrected() - s.questionStartedAt;
 }
 
 // ---------- clock ring ----------
@@ -1238,7 +1260,7 @@ async function handleStartQuiz(){
   const s = await loadSession(state.code) || state.session;
   s.phase = 'question';
   s.currentIndex = 0;
-  s.questionStartedAt = Date.now();
+  s.questionStartedAt = nowCorrected();
   await saveSession(state.code, s);
   state.session = s;
   state.screen = 'host-question';
@@ -1265,7 +1287,7 @@ async function handleNextQuestion(){
   } else {
     s.currentIndex += 1;
     s.phase = 'question';
-    s.questionStartedAt = Date.now();
+    s.questionStartedAt = nowCorrected();
     await saveSession(state.code, s);
     state.session = s;
     state.screen = 'host-question';
@@ -1301,7 +1323,7 @@ async function handleSubmitAnswer(rawSelected){
   const s = await loadSession(state.code) || state.session;
   const qIdx = s.currentIndex;
   if(s.answers[qIdx] && s.answers[qIdx][state.teamId]) return; // already answered
-  const timeMs = Date.now() - s.questionStartedAt;
+  const timeMs = nowCorrected() - s.questionStartedAt;
   const q = s.questions[qIdx];
 
   if(q.type === 'thisorthat'){
