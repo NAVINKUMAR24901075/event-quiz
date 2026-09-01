@@ -254,7 +254,7 @@
    join a session and answer in real time.
 --------------------------------------------------------- */
 
-const QUESTION_SECONDS = 90;
+const QUESTION_SECONDS = 30;
 
 const state = {
   role: null,          // 'host' | 'team'
@@ -269,6 +269,7 @@ const state = {
   tickTimer: null,
   lastBeepSecond: null, // guards against re-beeping on the same second during a tick
   celebratedIndex: -1,  // guards against re-firing confetti for the same question
+  autoRevealedIndex: -1, // guards against re-triggering auto-reveal for the same question
   error: ''
 };
 
@@ -421,6 +422,7 @@ function startPolling(){
       const prevIndex = state.session ? state.session.currentIndex : null;
       state.session = s;
       autoAdvanceScreen(prevPhase, prevIndex);
+      await maybeAutoReveal(s);
     }
     render();
   }, 1200);
@@ -448,6 +450,23 @@ function autoAdvanceScreen(prevPhase, prevIndex){
       else state.screen = 'team-question';
     } else if(s.phase === 'reveal') state.screen = 'team-reveal';
     else if(s.phase === 'finished') state.screen = 'team-finished';
+  }
+}
+
+// Host-side: once every joined team has locked in an answer for the live question,
+// automatically flip to the reveal screen (answers + points) instead of making the
+// host click a button — the host still has to click "Next Question" to move on.
+async function maybeAutoReveal(s){
+  if(state.role !== 'host') return;
+  if(s.phase !== 'question') return;
+  const idx = s.currentIndex;
+  if(state.autoRevealedIndex === idx) return;
+  const totalTeams = Object.keys(s.teams).length;
+  if(totalTeams === 0) return;
+  const answeredCount = Object.keys(s.answers[idx] || {}).length;
+  if(answeredCount >= totalTeams){
+    state.autoRevealedIndex = idx;
+    await handleRevealNow();
   }
 }
 
@@ -754,7 +773,7 @@ function hostQuestionScreen(){
   ${questionBodyStatic(q, rem)}
   <div class="divider"></div>
   <div class="row" style="justify-content:space-between;align-items:center;">
-    <p class="footnote" style="margin:0;">${answeredCount} / ${totalTeams} teams have answered</p>
+    <p class="footnote" style="margin:0;">${answeredCount} / ${totalTeams} teams have answered${totalTeams>0 && answeredCount<totalTeams ? ' — results show automatically once everyone answers' : ''}</p>
     <button class="btn" data-action="reveal-now">${rem<=0? 'Show Results →' : 'End Early & Reveal →'}</button>
   </div>
   `;
@@ -1417,7 +1436,7 @@ document.addEventListener('click', async (e)=>{
     Object.assign(state, {
       role:null, screen:'landing', code:null, session:null, teamId:null, teamName:null,
       answeredIndex:-1, newQ:{type:'mcq',text:'',opts:['','','',''],correct:0,tfAnswer:true,imageUrl:'',emojiClue:'',scrambled:'',optionA:'',optionB:'',doublePoints:false},
-      lastBeepSecond:null, celebratedIndex:-1, error:''
+      lastBeepSecond:null, celebratedIndex:-1, autoRevealedIndex:-1, error:''
     });
     render();
   }
