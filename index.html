@@ -494,10 +494,10 @@ function tickClock(){
 
   updateClockDisplays(rem);
 
-  if(rem <= 5 && state.lastBeepSecond !== rem){
+  if(rem <= 10 && state.lastBeepSecond !== rem){
     state.lastBeepSecond = rem;
     playLowBatterySound();
-  } else if(rem > 5){
+  } else if(rem > 10){
     state.lastBeepSecond = null;
   }
 }
